@@ -1,6 +1,6 @@
 {
   "name": "dsh-tps-footer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Show estimated live TPS and completed-response average TPS inline in the DSH composer footer, adapted to the native UI and Claude Code theme.",
   "license": "MIT",

@@ -12,7 +12,8 @@ const sandbox = {
   clearInterval
 };
 vm.runInNewContext(source, sandbox, { filename: "client.js" });
-assert.equal(definition.id, "dsh-tps");
+const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+assert.equal(definition.id, packageJson.name);
 const moduleExports = definition.factory((name) => {
   assert.equal(name, "react");
   return { createElement() {} };

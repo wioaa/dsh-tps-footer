@@ -1,11 +1,11 @@
 window.__ModuleLoader__.load({
-  id: "dsh-tps",
+  id: "dsh-tps-footer",
   factory: function factory(require) {
     "use strict";
 
     const React = require("react");
     const h = React.createElement;
-    const NS = "dsh-tps";
+    const NS = "dsh-tps-footer";
     const LIVE_WINDOW_MS = 2000;
     const MIN_OBSERVED_MS = 200;
     const SAMPLE_INTERVAL_MS = 100;
@@ -424,12 +424,12 @@ window.__ModuleLoader__.load({
       apply: function apply(ctx) {
         ctx.effect(function () {
           return ctx.locale.register(NS, { zh: ZH, en: EN });
-        }, "dsh-tps: dictionaries");
+        }, "dsh-tps-footer: dictionaries");
         const boundT = ctx.locale.bind(NS);
         ctx.slots.inject("conversation.input.right", function () {
           return ctx.slots.register({
             name: "conversation.input.right",
-            id: "dsh-tps",
+            id: "dsh-tps-footer",
             order: 10,
             locale: NS
           }, function TpsBarSlot(slotProps) {
