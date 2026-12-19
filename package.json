@@ -1,0 +1,61 @@
+{
+  "name": "dsh-tps-footer",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Show estimated live TPS and completed-response average TPS inline in the DSH composer footer, adapted to the native UI and Claude Code theme.",
+  "license": "MIT",
+  "keywords": [
+    "deepseek",
+    "dsh",
+    "dsh-plugin",
+    "tps",
+    "tokens-per-second",
+    "plugin"
+  ],
+  "homepage": "https://github.com/wioaa/dsh-tps-footer#readme",
+  "bugs": {
+    "url": "https://github.com/wioaa/dsh-tps-footer/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wioaa/dsh-tps-footer.git"
+  },
+  "main": "./index.js",
+  "scripts": {
+    "test": "node --test test/client.test.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/en.json",
+    "locale/zh.json",
+    "icon.svg",
+    "docs/DETAIL.md",
+    "docs/DETAIL.en.md",
+    "docs/preview.png"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  }
+}
