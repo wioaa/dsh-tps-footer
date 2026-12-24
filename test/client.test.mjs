@@ -18,17 +18,29 @@ const moduleExports = definition.factory((name) => {
   assert.equal(name, "react");
   return { createElement() {} };
 });
-assert.deepEqual([...moduleExports.inject], ["slots", "locale", "uiSession", "sessions"]);
+assert.deepEqual([...moduleExports.inject], ["slots", "locale", "uiSession", "sessions", "configForms"]);
+const internals = moduleExports.__dshTpsInternals;
 const {
+  MESSAGES,
+  SETTINGS_STYLES,
+  MAX_FINITE_TOKENS,
+  DEFAULT_RECENT_TOKENS,
   estimateTextTokens,
   estimateDeltaTokens,
   averageTps,
   formatRate,
+  formatTokenCount,
+  parseAverageTokenInput,
+  normalizeAverageTokens,
+  averageTokensFromSnapshot,
+  formatRange,
+  selectAverageTps,
+  averageTooltip,
   createLiveMeter,
   createMeterView,
   themeFooterSeat,
   placeMeter
-} = moduleExports.__dshTpsInternals;
+} = internals;
 
 function chunk(text, time = 0, type = "text-delta") {
   return {
@@ -75,6 +87,173 @@ test("average uses reported output tokens and decode duration, not total elapsed
   assert.equal(formatRate(-1), "—");
   assert.equal(formatRate(0), "0.0");
   assert.equal(formatRate(42.345), "42.3");
+});
+
+function closeTo(actual, expected, epsilon = 1e-10) {
+  assert.ok(Math.abs(actual - expected) <= epsilon, `expected ${actual} to be within ${epsilon} of ${expected}`);
+}
+
+test("average token range parses whole numbers only within the finite cap", () => {
+  assert.equal(MAX_FINITE_TOKENS, 1000000);
+  assert.equal(DEFAULT_RECENT_TOKENS, 16000);
+  for (const [input, expected] of [["1", 1], [" 16000 ", 16000], ["1000000", 1000000], ["00042", 42]]) {
+    assert.equal(parseAverageTokenInput(input), expected);
+  }
+  for (const input of ["", "0", "00", "-1", "+1", "1.5", "1,000", "16000abc", "1000001", "999999999999999999999", "1e3", null, undefined, 16000]) {
+    assert.equal(parseAverageTokenInput(input), null);
+  }
+  for (const [input, expected] of [[0, 0], [1, 1], [16000, 16000], [1000000, 1000000], [-1, 0], [1.5, 0], ["16000", 0], [null, 0], [1000001, 0]]) {
+    assert.equal(normalizeAverageTokens(input), expected);
+  }
+  assert.equal(formatTokenCount(16000), "16,000");
+  assert.equal(formatTokenCount(1000000), "1,000,000");
+  assert.equal(formatTokenCount(NaN), "");
+});
+
+test("config snapshots degrade to the default all-token display until ready", () => {
+  assert.equal(averageTokensFromSnapshot({ status: "ready", value: { averageTokens: 16000 } }), 16000);
+  assert.equal(averageTokensFromSnapshot({ status: "ready", writable: false, value: { averageTokens: 250 } }), 250);
+  for (const snapshot of [undefined, null, {}, { status: "loading" }, { status: "unavailable", value: { averageTokens: 99 } }, { status: "ready" }, { status: "ready", value: { averageTokens: 1.5 } }, { status: "ready", value: { averageTokens: -5 } }]) {
+    assert.equal(averageTokensFromSnapshot(snapshot), 0);
+  }
+});
+
+test("localized settings copy exists in both languages with every format placeholder supplied", () => {
+  assert.deepEqual(Object.keys(MESSAGES.zh).sort(), Object.keys(MESSAGES.en).sort());
+  for (const language of ["zh", "en"]) {
+    for (const [key, value] of Object.entries(MESSAGES[language])) {
+      assert.equal(typeof value, "string", `${language}.${key}`);
+      assert.ok(value.trim().length > 0, `${language}.${key}`);
+    }
+    for (const key of ["settings.title", "settings.mode.all.label", "settings.mode.recent.label", "settings.amount.label", "settings.save", "nav.label"]) {
+      assert.ok(MESSAGES[language][key], `${language}.${key}`);
+    }
+  }
+  const t = (language) => (key) => MESSAGES[language][key];
+  assert.equal(formatRange(t("zh"), 0), "全部 Token");
+  assert.equal(formatRange(t("en"), 0), "All tokens");
+  assert.equal(formatRange(t("zh"), 16000), "最近 16,000 个 Token");
+  assert.equal(formatRange(t("en"), 1000000), "Last 1,000,000 tokens");
+});
+
+test("all-token mode keeps the native full-session average regardless of detail availability", () => {
+  const stats = { decodeTokens: 300, decodeMs: 15000 };
+  const detail = { responses: [[100, 1000], [100, 4000], [100, 10000]], decodeTokens: 300, decodeMs: 15000 };
+  for (const limit of [null, undefined]) {
+    const result = selectAverageTps(detail, stats, limit);
+    assert.equal(result.mode, "all");
+    assert.equal(result.tokens, 300);
+    assert.equal(result.decodeMs, 15000);
+    assert.equal(result.tps, 20);
+  }
+  const withoutDetail = selectAverageTps(undefined, stats, null);
+  assert.equal(withoutDetail.mode, "all");
+  assert.equal(withoutDetail.tps, 20);
+  const statsOnly = selectAverageTps({ responses: null, decodeTokens: 300, decodeMs: 15000 }, stats, 150);
+  assert.equal(statsOnly.mode, "fallback");
+  assert.equal(statsOnly.tps, 20);
+  for (const missing of [undefined, null, {}, { decodeTokens: 0, decodeMs: 100 }, { decodeTokens: 50, decodeMs: 0 }, { decodeTokens: NaN, decodeMs: 100 }, { decodeTokens: 50, decodeMs: Infinity }]) {
+    const empty = selectAverageTps(undefined, missing, 100);
+    assert.deepEqual({ ...empty }, { mode: "empty", tps: null, tokens: 0, decodeMs: 0 });
+  }
+});
+
+test("recent-token average uses a newest-first suffix and prorates only the crossed response", () => {
+  const stats = { decodeTokens: 300, decodeMs: 15000 };
+  const detail = { responses: [[100, 1000], [100, 4000], [100, 10000]], decodeTokens: 300, decodeMs: 15000 };
+  const newest = selectAverageTps(detail, stats, 100);
+  assert.deepEqual({ ...newest }, { mode: "window", tps: 10, tokens: 100, decodeMs: 10000 });
+  const crossed = selectAverageTps(detail, stats, 150);
+  assert.deepEqual({ ...crossed }, { mode: "window", tps: 12.5, tokens: 150, decodeMs: 12000 });
+  const two = selectAverageTps(detail, stats, 200);
+  assert.equal(two.mode, "window");
+  assert.equal(two.tokens, 200);
+  assert.equal(two.decodeMs, 14000);
+  closeTo(two.tps, 100 / 7);
+  const deeper = selectAverageTps(detail, stats, 250);
+  assert.equal(deeper.mode, "window");
+  assert.equal(deeper.tokens, 250);
+  assert.equal(deeper.decodeMs, 14500);
+  closeTo(deeper.tps, 250 / 14.5);
+  for (const covered of [300, 301, 1000000]) {
+    const all = selectAverageTps(detail, stats, covered);
+    assert.deepEqual({ ...all }, { mode: "all", tps: 20, tokens: 300, decodeMs: 15000 });
+  }
+  for (const invalid of [0, -1, 1.5, NaN, Infinity, "150"]) {
+    const empty = selectAverageTps(detail, stats, invalid);
+    assert.equal(empty.mode, "empty");
+    assert.equal(empty.tps, null);
+  }
+});
+
+test("incomplete, mismatched, or insufficient detail falls back to authoritative full totals", () => {
+  const stats = { decodeTokens: 300, decodeMs: 15000 };
+  const fallback = selectAverageTps(undefined, stats, 150);
+  assert.deepEqual({ ...fallback }, { mode: "fallback", tps: 20, tokens: 300, decodeMs: 15000 });
+  for (const detail of [
+    { responses: [[100, 1000]], decodeTokens: 100, decodeMs: 1000 },
+    { responses: [[100, 1000], [100, 4000], [100, 10000]], decodeTokens: 300, decodeMs: 14999 },
+    { responses: [[100, 1000], [100, 4000], [100, 10000]], decodeTokens: 299, decodeMs: 15000 },
+    { responses: [[100, 1000], ["bad", 4000], [100, 10000], [NaN, 1]], decodeTokens: 300, decodeMs: 15000 },
+    { responses: [[100, 1000], [100, -1], [100, 10000]], decodeTokens: 300, decodeMs: 15000 }
+  ]) {
+    const result = selectAverageTps(detail, stats, 150);
+    assert.equal(result.mode, "fallback");
+    assert.equal(result.tps, 20);
+    assert.equal(result.tokens, 300);
+    assert.equal(result.decodeMs, 15000);
+  }
+  const withoutStats = selectAverageTps({ responses: [[100, 1000], [100, 4000]], decodeTokens: 200, decodeMs: 5000 }, undefined, 150);
+  assert.equal(withoutStats.mode, "window");
+  assert.equal(withoutStats.tokens, 150);
+  assert.equal(withoutStats.decodeMs, 4500);
+  closeTo(withoutStats.tps, 150 / 4.5);
+  const onlyDetail = selectAverageTps({ responses: [[100, 1000]], decodeTokens: 100, decodeMs: 1000 }, {}, 150);
+  assert.deepEqual({ ...onlyDetail }, { mode: "all", tps: 100, tokens: 100, decodeMs: 1000 });
+  const zeroDuration = selectAverageTps({ responses: [[100, 0]], decodeTokens: 100, decodeMs: 0 }, {}, 50);
+  assert.equal(zeroDuration.mode, "empty");
+});
+
+test("average tooltips name the active window, covered total, or temporary fallback", () => {
+  const zh = (key) => MESSAGES.zh[key];
+  const en = (key) => MESSAGES.en[key];
+  const stats = { decodeTokens: 300, decodeMs: 15000 };
+  const detail = { responses: [[100, 1000], [100, 4000], [100, 10000]], decodeTokens: 300, decodeMs: 15000 };
+  assert.equal(averageTooltip(zh, selectAverageTps(detail, stats, null), null), MESSAGES.zh["tooltip.averageAll"]);
+  assert.equal(averageTooltip(en, selectAverageTps(detail, stats, null), 0), MESSAGES.en["tooltip.averageAll"]);
+  const windowed = averageTooltip(zh, selectAverageTps(detail, stats, 150), 150);
+  assert.ok(windowed.includes("150") && windowed.includes("比例折算") && !windowed.includes("{"));
+  const covered = averageTooltip(en, selectAverageTps(detail, stats, 400), 400);
+  assert.ok(covered.includes("300") && covered.includes("400") && /all completed output/.test(covered) && !covered.includes("{"));
+  const fallbackZh = averageTooltip(zh, selectAverageTps(undefined, stats, 150), 150);
+  assert.ok(fallbackZh.includes("150") && fallbackZh.includes("暂时显示") && fallbackZh.includes("自动切换") && !fallbackZh.includes("{"));
+  const largeSession = { decodeTokens: 1200000, decodeMs: 60000000 };
+  const fallbackEn = averageTooltip(en, selectAverageTps(undefined, largeSession, 1000000), 1000000);
+  assert.ok(fallbackEn.includes("1,000,000") && fallbackEn.includes("full-session cumulative") && !fallbackEn.includes("{"));
+});
+
+test("settings styles stay scoped and use native theme variables in light and dark themes", () => {
+  assert.ok(SETTINGS_STYLES.includes(".dsh-tps-settings{"));
+  assert.ok(SETTINGS_STYLES.includes("--dsw-alias-brand-primary"));
+  assert.ok(SETTINGS_STYLES.includes("--dsw-alias-label-primary"));
+  assert.ok(SETTINGS_STYLES.includes("--dsw-alias-bg-base"));
+  assert.ok(SETTINGS_STYLES.includes(":focus-visible"));
+  assert.ok(!/#[0-9a-f]{3,8}\b/i.test(SETTINGS_STYLES));
+  assert.ok(!/\brgba?\(/i.test(SETTINGS_STYLES));
+  assert.ok(!/!important/.test(SETTINGS_STYLES));
+  assert.ok(!/dsh-claude|claude-theme/.test(SETTINGS_STYLES));
+  for (const rule of SETTINGS_STYLES.split("\n")) {
+    assert.ok(rule.startsWith(".dsh-tps-settings") || rule.startsWith("@media(max-width:520px){.dsh-tps-settings"), rule.slice(0, 90));
+  }
+});
+
+test("package metadata declares the native settings dependency, config schema dependency, and both test files", () => {
+  assert.equal(packageJson.version, "0.2.0");
+  assert.equal(packageJson.dependencies["@deepseek-ai/schemastery"], "~3.20.1");
+  assert.ok(packageJson.files.includes("index.js"));
+  assert.ok(packageJson.files.includes("client.js"));
+  assert.ok(packageJson.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-settings"));
+  assert.equal(packageJson.scripts.test, "node --test test/host.test.mjs test/client.test.mjs");
 });
 
 test("appended output is normalized over at least one 200 ms observation window", () => {
@@ -367,4 +546,457 @@ test("readout uses the native footer's spare space and moves when the theme seat
 
   trailing.isConnected = false;
   assert.equal(placeMeter(node, row, trailing), false);
+});
+
+function sameDeps(previous, next) {
+  return Boolean(previous && next && previous.length === next.length && previous.every((value, index) => Object.is(value, next[index])));
+}
+
+function createReactHarness() {
+  const hooks = [];
+  let cursor = 0;
+  let component = null;
+  let currentProps = null;
+  let latest = null;
+  let dirty = false;
+  let renderingLoop = false;
+  let pendingEffects = [];
+
+  const scheduleRender = function () {
+    dirty = true;
+    if (!renderingLoop) renderLoop();
+  };
+
+  function renderLoop() {
+    if (renderingLoop) return;
+    renderingLoop = true;
+    try {
+      while (dirty) {
+        dirty = false;
+        cursor = 0;
+        pendingEffects = [];
+        latest = component(currentProps);
+        const effects = pendingEffects;
+        pendingEffects = [];
+        for (const item of effects) {
+          if (typeof item.hook.cleanup === "function") item.hook.cleanup();
+          const cleanup = item.effect();
+          item.hook.cleanup = typeof cleanup === "function" ? cleanup : undefined;
+        }
+      }
+    } finally {
+      renderingLoop = false;
+    }
+  }
+
+  const React = {
+    createElement(type, props, ...children) {
+      const flat = [];
+      const add = function (child) {
+        if (child === null || child === undefined || typeof child === "boolean") return;
+        if (Array.isArray(child)) child.forEach(add);
+        else flat.push(typeof child === "number" ? String(child) : child);
+      };
+      add(children);
+      return { type, props: props || {}, children: flat };
+    },
+    useState(initial) {
+      const index = cursor++;
+      if (!hooks[index]) {
+        const hook = { value: typeof initial === "function" ? initial() : initial };
+        hook.setter = function (next) {
+          const value = typeof next === "function" ? next(hook.value) : next;
+          if (Object.is(value, hook.value)) return;
+          hook.value = value;
+          scheduleRender();
+        };
+        hooks[index] = hook;
+      }
+      return [hooks[index].value, hooks[index].setter];
+    },
+    useRef(initial) {
+      const index = cursor++;
+      if (!hooks[index]) hooks[index] = { current: initial };
+      return hooks[index];
+    },
+    useCallback(callback, deps) {
+      const index = cursor++;
+      if (!hooks[index] || !sameDeps(hooks[index].deps, deps)) hooks[index] = { value: callback, deps };
+      return hooks[index].value;
+    },
+    useMemo(factory, deps) {
+      const index = cursor++;
+      if (!hooks[index] || !sameDeps(hooks[index].deps, deps)) hooks[index] = { value: factory(), deps };
+      return hooks[index].value;
+    },
+    useEffect(effect, deps) {
+      const index = cursor++;
+      const hook = hooks[index] || {};
+      hooks[index] = hook;
+      if (!sameDeps(hook.deps, deps)) {
+        hook.deps = deps;
+        pendingEffects.push({ hook, effect });
+      }
+    },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const index = cursor++;
+      const hook = hooks[index] || {};
+      hooks[index] = hook;
+      if (hook.subscribe !== subscribe) {
+        if (typeof hook.unsubscribe === "function") hook.unsubscribe();
+        hook.subscribe = subscribe;
+        hook.unsubscribe = subscribe(scheduleRender);
+      }
+      return getSnapshot();
+    }
+  };
+
+  return {
+    React,
+    render(type, props) {
+      component = type;
+      currentProps = props;
+      dirty = true;
+      renderLoop();
+    },
+    getView() {
+      return latest;
+    },
+    unmount() {
+      for (const hook of hooks) {
+        if (typeof hook.unsubscribe === "function") hook.unsubscribe();
+        if (typeof hook.cleanup === "function") hook.cleanup();
+      }
+      hooks.length = 0;
+      latest = null;
+    }
+  };
+}
+
+function uiNodes(root, predicate, found = []) {
+  if (!root || typeof root !== "object") return found;
+  if (predicate(root)) found.push(root);
+  for (const child of root.children || []) uiNodes(child, predicate, found);
+  return found;
+}
+
+function uiText(node) {
+  if (typeof node === "string") return node;
+  if (!node || typeof node !== "object") return "";
+  return (node.children || []).map(uiText).filter(Boolean).join(" ");
+}
+
+function uiByClass(root, token) {
+  return uiNodes(root, (node) => typeof node.props.className === "string" && node.props.className.split(/\s+/).includes(token));
+}
+
+function createFakeForm(initial = {}) {
+  let snapshot = { status: "ready", writable: true, value: { averageTokens: 0 }, revision: 1, ...initial };
+  const listeners = new Set();
+  const setCalls = [];
+  const behavior = { kind: "accept" };
+  let pending = null;
+  const emit = function () {
+    for (const listener of [...listeners]) listener();
+  };
+  const update = function (fields) {
+    snapshot = { ...snapshot, value: { ...snapshot.value, ...fields }, revision: snapshot.revision + 1 };
+    emit();
+  };
+  return {
+    behavior,
+    setCalls,
+    get pending() { return pending; },
+    get listenerCount() { return listeners.size; },
+    getSnapshot() { return snapshot; },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async set(field, value) {
+      setCalls.push([field, value]);
+      if (behavior.kind === "throw") throw new Error("offline");
+      if (behavior.kind === "reject") return false;
+      if (behavior.kind === "defer") {
+        return new Promise((resolve, reject) => {
+          pending = { field, value, resolve, reject };
+        });
+      }
+      update({ [field]: value });
+      return true;
+    },
+    commitPending(accepted = true) {
+      if (!pending) throw new Error("no pending write");
+      const write = pending;
+      pending = null;
+      if (accepted) update({ [write.field]: write.value });
+      write.resolve(accepted);
+    },
+    external(next) {
+      snapshot = next;
+      emit();
+    }
+  };
+}
+
+const injectedStyles = [];
+sandbox.document = {
+  head: {
+    appendChild(node) {
+      injectedStyles.push(node);
+      return node;
+    }
+  },
+  createElement(tag) {
+    return {
+      tag,
+      textContent: "",
+      attributes: {},
+      setAttribute(name, value) { this.attributes[name] = value; },
+      remove() {
+        const index = injectedStyles.indexOf(this);
+        if (index >= 0) injectedStyles.splice(index, 1);
+      }
+    };
+  }
+};
+
+function mountSettings(form, language = "zh") {
+  const harness = createReactHarness();
+  const ui = definition.factory((name) => {
+    assert.equal(name, "react");
+    return harness.React;
+  });
+  const translate = (key) => MESSAGES[language][key];
+  harness.render(ui.__dshTpsInternals.TpsSettings, { form, boundT: translate });
+  return {
+    harness,
+    view() { return harness.getView(); },
+    text() { return uiText(harness.getView()); },
+    submit() {
+      const formNode = uiNodes(harness.getView(), (node) => node.type === "form")[0];
+      return formNode.props.onSubmit({ preventDefault() {} });
+    }
+  };
+}
+
+function radio(view, value) {
+  return uiNodes(view, (node) => node.type === "input" && node.props.type === "radio" && node.props.value === value)[0];
+}
+
+function amountInput(view) {
+  return uiNodes(view, (node) => node.type === "input" && node.props.type === "text")[0];
+}
+
+function saveButton(view) {
+  return uiByClass(view, "dsh-tps-settings-save")[0];
+}
+
+test("settings page selects recent tokens, saves the native value, and returns to all tokens", async () => {
+  const form = createFakeForm({ value: { averageTokens: 0 } });
+  const mounted = mountSettings(form);
+  let view = mounted.view();
+  assert.equal(form.listenerCount, 1);
+  assert.equal(injectedStyles.length, 1);
+  assert.equal(injectedStyles[0].attributes["data-dsh-tps-settings-style"], "");
+  assert.equal(injectedStyles[0].textContent, SETTINGS_STYLES);
+  assert.equal(radio(view, "all").props.checked, true);
+  assert.equal(radio(view, "recent").props.checked, false);
+  assert.equal(amountInput(view), undefined);
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.equal(saveButton(view).props.type, "submit");
+  assert.ok(mounted.text().includes("平均 TPS 统计范围"));
+  assert.ok(mounted.text().includes("当前生效：全部 Token"));
+
+  radio(view, "recent").props.onChange();
+  view = mounted.view();
+  assert.equal(radio(view, "recent").props.checked, true);
+  assert.equal(amountInput(view).props.value, "16000");
+  assert.equal(amountInput(view).props.inputMode, "numeric");
+  assert.equal(amountInput(view).props.disabled, false);
+  assert.equal(saveButton(view).props.disabled, false);
+  assert.ok(mounted.text().includes("有未保存的更改"));
+
+  amountInput(view).props.onChange({ target: { value: "20000" } });
+  view = mounted.view();
+  assert.equal(amountInput(view).props.value, "20000");
+  await mounted.submit();
+  view = mounted.view();
+  assert.deepEqual(form.setCalls, [["averageTokens", 20000]]);
+  assert.deepEqual(form.getSnapshot().value, { averageTokens: 20000 });
+  assert.equal(form.getSnapshot().revision, 2);
+  assert.equal(amountInput(view).props.value, "20000");
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.ok(mounted.text().includes("已保存并生效：最近 20,000 个 Token"));
+  assert.equal(uiNodes(view, (node) => node.props.role === "alert").length, 0);
+
+  radio(view, "all").props.onChange();
+  view = mounted.view();
+  assert.equal(radio(view, "all").props.checked, true);
+  assert.equal(amountInput(view), undefined);
+  assert.equal(saveButton(view).props.disabled, false);
+  assert.ok(mounted.text().includes("有未保存的更改"));
+  await mounted.submit();
+  view = mounted.view();
+  assert.deepEqual(form.setCalls, [["averageTokens", 20000], ["averageTokens", 0]]);
+  assert.equal(form.getSnapshot().value.averageTokens, 0);
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.ok(mounted.text().includes("已保存并生效：全部 Token"));
+
+  mounted.harness.unmount();
+  assert.equal(form.listenerCount, 0);
+  assert.equal(injectedStyles.length, 0);
+});
+
+test("settings page validates the draft inline without writing and recovers after invalid edits", async () => {
+  const form = createFakeForm({ value: { averageTokens: 0 } });
+  const mounted = mountSettings(form);
+  radio(mounted.view(), "recent").props.onChange();
+  for (const invalid of ["", "0", "1.5", "1,000", "1000001", "-5"]) {
+    amountInput(mounted.view()).props.onChange({ target: { value: invalid } });
+    const view = mounted.view();
+    const input = amountInput(view);
+    assert.equal(input.props.value, invalid);
+    assert.equal(input.props["aria-invalid"], "true");
+    assert.equal(saveButton(view).props.disabled, true);
+    assert.ok(input.props["aria-describedby"].includes("dsh-tps-settings-tokens-error"));
+    assert.equal(uiByClass(view, "dsh-tps-settings-input-wrap")[0].props.className.includes("is-invalid"), true);
+    const alerts = uiNodes(view, (node) => node.props.role === "alert");
+    assert.equal(alerts.length, 1);
+    assert.ok(uiText(alerts[0]).includes("1 到 1,000,000"));
+    await mounted.submit();
+    assert.equal(form.setCalls.length, 0);
+    assert.equal(form.getSnapshot().value.averageTokens, 0);
+  }
+  amountInput(mounted.view()).props.onChange({ target: { value: " 250 " } });
+  let view = mounted.view();
+  assert.equal(amountInput(view).props["aria-invalid"], "false");
+  assert.equal(saveButton(view).props.disabled, false);
+  assert.equal(uiNodes(view, (node) => node.props.role === "alert").length, 0);
+  await mounted.submit();
+  view = mounted.view();
+  assert.deepEqual(form.setCalls, [["averageTokens", 250]]);
+  assert.equal(amountInput(view).props.value, "250");
+  assert.ok(mounted.text().includes("最近 250 个 Token"));
+  mounted.harness.unmount();
+});
+
+test("settings page preserves rejected drafts, reports transport failures, and locks while a save is pending", async () => {
+  const form = createFakeForm({ value: { averageTokens: 0 } });
+  const mounted = mountSettings(form, "en");
+  radio(mounted.view(), "recent").props.onChange();
+  amountInput(mounted.view()).props.onChange({ target: { value: "32000" } });
+
+  form.behavior.kind = "reject";
+  await mounted.submit();
+  let view = mounted.view();
+  assert.equal(form.getSnapshot().value.averageTokens, 0);
+  assert.equal(amountInput(view).props.value, "32000");
+  assert.equal(saveButton(view).props.disabled, false);
+  assert.equal(uiNodes(view, (node) => node.props.role === "alert").length, 1);
+  assert.ok(mounted.text().includes("DSH did not accept this change"));
+
+  form.behavior.kind = "throw";
+  await mounted.submit();
+  view = mounted.view();
+  assert.equal(amountInput(view).props.value, "32000");
+  assert.ok(mounted.text().includes("Could not reach the DSH host"));
+
+  form.behavior.kind = "defer";
+  const writing = mounted.submit();
+  await Promise.resolve();
+  view = mounted.view();
+  assert.equal(form.pending.value, 32000);
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.ok(uiText(saveButton(view)).includes("Saving"));
+  assert.equal(amountInput(view).props.disabled, true);
+  assert.equal(radio(view, "all").props.disabled, true);
+  assert.equal(uiNodes(view, (node) => node.props.role === "alert").length, 0);
+
+  form.commitPending(true);
+  await writing;
+  view = mounted.view();
+  assert.equal(form.getSnapshot().value.averageTokens, 32000);
+  assert.equal(amountInput(view).props.value, "32000");
+  assert.equal(amountInput(view).props.disabled, false);
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.ok(mounted.text().includes("Saved and in effect: Last 32,000 tokens"));
+  assert.equal(uiNodes(view, (node) => node.props.role === "alert").length, 0);
+  mounted.harness.unmount();
+});
+
+test("settings page follows external native revisions and disables controls while unavailable", () => {
+  const form = createFakeForm({ value: { averageTokens: 250 } });
+  const mounted = mountSettings(form, "en");
+  let view = mounted.view();
+  assert.equal(radio(view, "recent").props.checked, true);
+  assert.equal(amountInput(view).props.value, "250");
+  assert.ok(mounted.text().includes("In effect: Last 250 tokens"));
+  amountInput(view).props.onChange({ target: { value: "999" } });
+  assert.equal(saveButton(mounted.view()).props.disabled, false);
+
+  form.external({ status: "ready", writable: true, value: { averageTokens: 16000 }, revision: 7 });
+  view = mounted.view();
+  assert.equal(radio(view, "recent").props.checked, true);
+  assert.equal(amountInput(view).props.value, "16000");
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.ok(mounted.text().includes("In effect: Last 16,000 tokens"));
+
+  form.external({ status: "ready", writable: false, value: { averageTokens: 16000 }, revision: 8 });
+  view = mounted.view();
+  assert.equal(radio(view, "recent").props.disabled, true);
+  assert.equal(radio(view, "all").props.disabled, true);
+  assert.equal(amountInput(view).props.disabled, true);
+  assert.equal(saveButton(view).props.disabled, true);
+  mounted.harness.unmount();
+
+  const loadingForm = createFakeForm({ status: "loading", writable: false, value: { averageTokens: 0 } });
+  const loading = mountSettings(loadingForm);
+  view = loading.view();
+  assert.equal(radio(view, "all").props.disabled, true);
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.ok(loading.text().includes("正在读取原生配置"));
+  loading.harness.unmount();
+
+  const unavailableForm = createFakeForm({ status: "unavailable", writable: false, value: { averageTokens: 0 } });
+  const unavailable = mountSettings(unavailableForm);
+  view = unavailable.view();
+  assert.equal(radio(view, "all").props.disabled, true);
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.ok(unavailable.text().includes("当前无法读写原生配置"));
+  unavailable.harness.unmount();
+  assert.equal(injectedStyles.length, 0);
+});
+
+test("client apply registers the settings section beside the footer using the native config form", () => {
+  const form = createFakeForm();
+  const registered = [];
+  const effects = [];
+  const locale = { zh: "zh", en: "en" };
+  const ctx = {
+    configForms: { get(namespace) { assert.equal(namespace, "dsh-tps-footer"); return form; } },
+    locale: {
+      register(namespace, dictionaries) { assert.equal(namespace, "dsh-tps-footer"); assert.deepEqual(Object.keys(dictionaries), Object.keys(locale)); return () => {}; },
+      bind(namespace) { assert.equal(namespace, "dsh-tps-footer"); return (key) => MESSAGES.zh[key]; }
+    },
+    effect(callback, label) { effects.push({ value: callback(), label }); },
+    slots: {
+      inject(name, callback) { callbacks.push(name); return callback(); },
+      register(options, component) { registered.push({ options, component }); return () => {}; }
+    }
+  };
+  const callbacks = [];
+  moduleExports.apply(ctx);
+  assert.equal(effects.length, 1);
+  assert.equal(effects[0].label, "dsh-tps-footer: dictionaries");
+  assert.deepEqual(callbacks, ["conversation.input.right", "settings.section"]);
+  assert.equal(registered.length, 2);
+  assert.equal(registered[0].options.name, "conversation.input.right");
+  assert.equal(registered[0].options.id, "dsh-tps-footer");
+  assert.equal(registered[1].options.name, "settings.section");
+  assert.equal(registered[1].options.id, "dsh-tps-footer");
+  assert.equal(registered[1].options.order, 66);
+  assert.equal(registered[1].options.locale, "dsh-tps-footer");
+  assert.equal(registered[1].options.label(), "TPS 底栏");
+  assert.equal(typeof registered[1].component, "function");
 });

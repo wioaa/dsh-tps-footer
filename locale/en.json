@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "TPS Footer",
-    "description": "Show completed-response average TPS and estimated live TPS inline in the DSH composer footer, adapted to both the native UI and the Claude Code theme.",
+    "description": "Show estimated live TPS and average TPS in the DSH composer footer. Choose all completed output or only the most recent N output tokens in the native Settings page.",
     "detail": "docs/DETAIL.en.md"
   }
 }

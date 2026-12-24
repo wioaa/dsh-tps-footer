@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "TPS 底栏",
-    "description": "在 DSH 输入框底栏内联显示当前会话的平均 TPS 与实时 TPS，自动融入原生界面与 Claude Code 主题。",
+    "description": "在 DSH 输入框底栏显示实时 TPS 与平均 TPS。可在原生设置菜单选择统计全部已完成输出，或只统计最近 N 个输出 Token。",
     "detail": "docs/DETAIL.md"
   }
 }

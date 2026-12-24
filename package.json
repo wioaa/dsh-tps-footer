@@ -1,8 +1,8 @@
 {
   "name": "dsh-tps-footer",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Show estimated live TPS and completed-response average TPS inline in the DSH composer footer, adapted to the native UI and Claude Code theme.",
+  "description": "Show estimated live TPS and configurable completed-response average TPS inline in the DSH composer footer, with a range of recent output tokens or all tokens, adapted to the native UI and Claude Code theme.",
   "license": "MIT",
   "keywords": [
     "deepseek",
@@ -22,7 +22,7 @@
   },
   "main": "./index.js",
   "scripts": {
-    "test": "node --test test/client.test.mjs"
+    "test": "node --test test/host.test.mjs test/client.test.mjs"
   },
   "exports": {
     ".": "./index.js",
@@ -54,8 +54,12 @@
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-ui-layout"
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1"
   }
 }
