@@ -13,6 +13,107 @@ window.__ModuleLoader__.load({
     const DEFAULT_RECENT_TOKENS = 16000;
     const NOOP_SUBSCRIBE = function () { return function () {}; };
 
+    const TOOLBOX_REGISTRY_KEY = "__dshWioaaToolboxV1";
+    function toolPanelRegistry() {
+      let existing = globalThis[TOOLBOX_REGISTRY_KEY]
+      if (existing) return existing
+      const tools = new Map()
+      const hubs = new Set()
+      const listeners = new Set()
+      let snapshot = []
+      let registrations = 0
+
+      const notify = () => {
+        snapshot = Array.from(tools.values()).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id))
+        for (const listener of Array.from(listeners)) {
+          try {
+            listener()
+          } catch (error) {
+            console.error('[wioaa-toolbox] panel listener failed', error)
+          }
+        }
+      }
+
+      const unmountStandalone = (entry) => {
+        if (!entry.standaloneDispose) return
+        const dispose = entry.standaloneDispose
+        entry.standaloneDispose = null
+        dispose()
+      }
+
+      const sync = (entry) => {
+        if (!tools.has(entry.id)) return
+        try {
+          if (hubs.size > 0) {
+            unmountStandalone(entry)
+          } else if (!entry.standaloneDispose) {
+            const dispose = entry.mountStandalone()
+            entry.standaloneDispose = typeof dispose === 'function' ? dispose : () => {}
+          }
+        } catch (error) {
+          console.error('[wioaa-toolbox] panel registration failed', entry.id, error)
+        }
+      }
+
+      const created = {
+        version: 1,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+        getSnapshot() {
+          return snapshot
+        },
+        hasHub() {
+          return hubs.size > 0
+        },
+        registerTool(entry) {
+          if (!entry || typeof entry.id !== 'string' || typeof entry.render !== 'function' || typeof entry.mountStandalone !== 'function') {
+            throw new TypeError('Invalid tool panel entry')
+          }
+          if (tools.has(entry.id)) throw new Error('Duplicate tool panel: ' + entry.id)
+          const registered = { ...entry, registrationId: ++registrations, standaloneDispose: null }
+          tools.set(entry.id, registered)
+          sync(registered)
+          notify()
+          let active = true
+          return () => {
+            if (!active) return
+            active = false
+            if (tools.get(entry.id) === registered) tools.delete(entry.id)
+            try {
+              unmountStandalone(registered)
+            } catch (error) {
+              console.error('[wioaa-toolbox] standalone cleanup failed', entry.id, error)
+            } finally {
+              notify()
+            }
+          }
+        },
+        registerHub(id) {
+          if (typeof id !== 'string' || id === '') throw new TypeError('Hub id is required')
+          if (hubs.has(id)) throw new Error('Duplicate tool hub: ' + id)
+          hubs.add(id)
+          for (const entry of tools.values()) sync(entry)
+          notify()
+          let active = true
+          return () => {
+            if (!active) return
+            active = false
+            hubs.delete(id)
+            if (hubs.size === 0) {
+              for (const entry of tools.values()) sync(entry)
+            }
+            notify()
+          }
+        },
+      }
+      Object.defineProperty(globalThis, TOOLBOX_REGISTRY_KEY, { value: created, configurable: true, enumerable: false, writable: false })
+      return created
+    }
+
     const ZH = {
       "name.live": "实时",
       "name.average": "平均",
@@ -24,6 +125,8 @@ window.__ModuleLoader__.load({
       "tooltip.averageFallback": "设置范围是最近 {limit} 个输出 Token，但逐响应明细尚未就绪。当前暂时显示本会话全部已完成输出的累计平均速度（tok/s），明细可用后自动切换。",
       "aria.label": "模型输出速度：实时 TPS 为近 2 秒滑动窗口估算值，平均 TPS 按所选统计范围的已完成输出计算。",
       "nav.label": "TPS 底栏",
+      "toolbox.description.all": "平均 TPS：统计全部已完成输出的 Token",
+      "toolbox.description.recent": "平均 TPS：统计最近 {tokens} 个已完成输出 Token",
       "settings.eyebrow": "TPS FOOTER",
       "settings.title": "TPS 底栏",
       "settings.intro": "设置输入框底栏里「平均 TPS」的统计范围。实时 TPS 始终按最近 2 秒估算，不受这里影响。",
@@ -64,6 +167,8 @@ window.__ModuleLoader__.load({
       "tooltip.averageFallback": "The selected range is the last {limit} output tokens, but per-response detail is not ready yet. Showing the full-session cumulative average (tok/s) for now; it will switch automatically when the detail is available.",
       "aria.label": "Model output speed: live TPS is estimated over a 2-second sliding window; average TPS covers completed output in the selected range.",
       "nav.label": "TPS footer",
+      "toolbox.description.all": "Average TPS: all completed output tokens",
+      "toolbox.description.recent": "Average TPS: last {tokens} completed output tokens",
       "settings.eyebrow": "TPS FOOTER",
       "settings.title": "TPS footer",
       "settings.intro": "Choose how much completed output the Avg TPS readout in the composer footer covers. Live TPS remains an estimate over the last two seconds and is not affected.",
@@ -840,17 +945,33 @@ window.__ModuleLoader__.load({
             return h(TpsBar, Object.assign({}, slotProps, { ctx: ctx, boundT: boundT, form: form }));
           });
         });
-        ctx.slots.inject("settings.section", function () {
-          return ctx.slots.register({
-            name: "settings.section",
+        ctx.effect(function () {
+          return toolPanelRegistry().registerTool({
             id: "dsh-tps-footer",
             order: 66,
             label: function () { return boundT("nav.label"); },
-            locale: NS
-          }, function TpsSettingsSlot(slotProps) {
-            return h(TpsSettings, Object.assign({}, slotProps, { boundT: boundT, form: form }));
+            description: function () {
+              const tokens = averageTokensFromSnapshot(form.getSnapshot());
+              return tokens > 0
+                ? boundT("toolbox.description.recent").replace("{tokens}", formatTokenCount(tokens))
+                : boundT("toolbox.description.all");
+            },
+            render: function () { return h(TpsSettings, { boundT: boundT, form: form }); },
+            mountStandalone: function () {
+              return ctx.slots.inject("settings.section", function () {
+                return ctx.slots.register({
+                  name: "settings.section",
+                  id: "dsh-tps-footer",
+                  order: 66,
+                  label: function () { return boundT("nav.label"); },
+                  locale: NS
+                }, function TpsSettingsSlot(slotProps) {
+                  return h(TpsSettings, Object.assign({}, slotProps, { boundT: boundT, form: form }));
+                });
+              });
+            }
           });
-        });
+        }, "dsh-tps-footer: toolbox panel");
       },
       __dshTpsInternals: {
         MESSAGES: { zh: ZH, en: EN },

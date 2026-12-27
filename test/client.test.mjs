@@ -248,7 +248,7 @@ test("settings styles stay scoped and use native theme variables in light and da
 });
 
 test("package metadata declares the native settings dependency, config schema dependency, and both test files", () => {
-  assert.equal(packageJson.version, "0.2.0");
+  assert.equal(packageJson.version, "0.2.1");
   assert.equal(packageJson.dependencies["@deepseek-ai/schemastery"], "~3.20.1");
   assert.ok(packageJson.files.includes("index.js"));
   assert.ok(packageJson.files.includes("client.js"));
@@ -968,7 +968,7 @@ test("settings page follows external native revisions and disables controls whil
   assert.equal(injectedStyles.length, 0);
 });
 
-test("client apply registers the settings section beside the footer using the native config form", () => {
+test("client apply registers the footer unchanged and falls back to the settings section through the toolbox registry", (t) => {
   const form = createFakeForm();
   const registered = [];
   const effects = [];
@@ -986,17 +986,427 @@ test("client apply registers the settings section beside the footer using the na
     }
   };
   const callbacks = [];
+  t.after(() => {
+    for (const effect of effects) if (typeof effect.value === "function") effect.value();
+  });
   moduleExports.apply(ctx);
-  assert.equal(effects.length, 1);
+  assert.equal(effects.length, 2);
   assert.equal(effects[0].label, "dsh-tps-footer: dictionaries");
+  assert.equal(effects[1].label, "dsh-tps-footer: toolbox panel");
+  assert.equal(typeof effects[1].value, "function");
   assert.deepEqual(callbacks, ["conversation.input.right", "settings.section"]);
   assert.equal(registered.length, 2);
   assert.equal(registered[0].options.name, "conversation.input.right");
   assert.equal(registered[0].options.id, "dsh-tps-footer");
+  assert.deepEqual({ ...registered[0].options }, { name: "conversation.input.right", id: "dsh-tps-footer", order: 10, locale: "dsh-tps-footer" });
   assert.equal(registered[1].options.name, "settings.section");
   assert.equal(registered[1].options.id, "dsh-tps-footer");
   assert.equal(registered[1].options.order, 66);
   assert.equal(registered[1].options.locale, "dsh-tps-footer");
   assert.equal(registered[1].options.label(), "TPS 底栏");
   assert.equal(typeof registered[1].component, "function");
+  const registry = sandbox[TOOLBOX_REGISTRY_KEY];
+  assert.equal(registry.version, 1);
+  assert.equal(registry.hasHub(), false);
+  assert.deepEqual(Array.from(registry.getSnapshot(), (entry) => entry.id), ["dsh-tps-footer"]);
+});
+
+const TOOLBOX_REGISTRY_KEY = "__dshWioaaToolboxV1";
+
+function createTpsRuntime(language = "zh") {
+  let definition;
+  const styles = [];
+  const runtimeSandbox = {
+    window: { __ModuleLoader__: { load(value) { definition = value; } } },
+    performance: { now: () => 0 },
+    setInterval,
+    clearInterval,
+    console,
+    document: {
+      head: {
+        appendChild(node) {
+          styles.push(node);
+          return node;
+        }
+      },
+      createElement(tag) {
+        return {
+          tag,
+          textContent: "",
+          attributes: {},
+          setAttribute(name, value) { this.attributes[name] = value; },
+          remove() {
+            const index = styles.indexOf(this);
+            if (index >= 0) styles.splice(index, 1);
+          }
+        };
+      }
+    }
+  };
+  vm.runInNewContext(source, runtimeSandbox, { filename: "client.js" });
+  const harness = createReactHarness();
+  const client = definition.factory((name) => {
+    assert.equal(name, "react");
+    return harness.React;
+  });
+  return { sandbox: runtimeSandbox, styles, harness, client };
+}
+
+function createTpsContext(runtime, language = "zh") {
+  const form = createFakeForm();
+  const injections = [];
+  const registered = [];
+  const effects = [];
+  const dictionaries = [];
+  const slots = {
+    inject(name, callback) {
+      const injection = { name, active: true, disposed: 0 };
+      injections.push(injection);
+      const disposeRegistration = callback();
+      let active = true;
+      const disposeInjection = () => {
+        if (!active) return;
+        active = false;
+        injection.active = false;
+        injection.disposed += 1;
+        if (typeof disposeRegistration === "function") disposeRegistration();
+      };
+      injection.dispose = disposeInjection;
+      return disposeInjection;
+    },
+    register(options, component) {
+      const record = { options, component, active: true, disposed: 0 };
+      registered.push(record);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        record.active = false;
+        record.disposed += 1;
+      };
+    }
+  };
+  const ctx = {
+    configForms: { get(namespace) { assert.equal(namespace, "dsh-tps-footer"); return form; } },
+    locale: {
+      register(namespace, values) {
+        assert.equal(namespace, "dsh-tps-footer");
+        assert.deepEqual(Object.keys(values), ["zh", "en"]);
+        const record = { namespace, values, active: true };
+        dictionaries.push(record);
+        return () => { record.active = false; };
+      },
+      bind(namespace) {
+        assert.equal(namespace, "dsh-tps-footer");
+        return (key) => MESSAGES[language][key];
+      }
+    },
+    effect(callback, label) {
+      const record = { label, value: callback(), disposed: false };
+      effects.push(record);
+      return () => {
+        if (record.disposed) return;
+        record.disposed = true;
+        if (typeof record.value === "function") record.value();
+      };
+    },
+    slots
+  };
+  const activeRegistered = (name) => registered.filter((record) => record.active && (!name || record.options.name === name));
+  const activeInjections = (name) => injections.filter((injection) => injection.active && (!name || injection.name === name));
+  const dispose = () => {
+    for (const record of [...effects].reverse()) {
+      if (record.disposed) continue;
+      record.disposed = true;
+      if (typeof record.value === "function") record.value();
+    }
+    for (const injection of injections) {
+      if (injection.active) injection.dispose();
+    }
+  };
+  return { ctx, form, injections, registered, effects, dictionaries, slots, activeRegistered, activeInjections, dispose };
+}
+
+test("TPS toolbox entry exposes localized labels and a live summary of the configured token range", () => {
+  const expectations = [
+    ["zh", "TPS 底栏", "平均 TPS：统计全部已完成输出的 Token", "平均 TPS：统计最近 16,000 个已完成输出 Token", "平均 TPS：统计最近 1,000,000 个已完成输出 Token"],
+    ["en", "TPS footer", "Average TPS: all completed output tokens", "Average TPS: last 16,000 completed output tokens", "Average TPS: last 1,000,000 completed output tokens"]
+  ];
+  for (const [language, label, all, recent, maximum] of expectations) {
+    const runtime = createTpsRuntime(language);
+    const plugin = createTpsContext(runtime, language);
+    runtime.client.apply(plugin.ctx);
+    const registry = runtime.sandbox[TOOLBOX_REGISTRY_KEY];
+    const [entry] = registry.getSnapshot();
+    assert.equal(entry.id, "dsh-tps-footer");
+    assert.equal(entry.order, 66);
+    assert.equal(entry.label(), label);
+    assert.equal(entry.description(), all);
+    plugin.form.external({ status: "ready", writable: true, value: { averageTokens: 16000 }, revision: 2 });
+    assert.equal(entry.description(), recent);
+    plugin.form.external({ status: "ready", writable: true, value: { averageTokens: 1000000 }, revision: 3 });
+    assert.equal(entry.description(), maximum);
+    plugin.form.external({ status: "loading", writable: false, value: { averageTokens: 16000 }, revision: 4 });
+    assert.equal(entry.description(), all);
+    plugin.dispose();
+    assert.equal(registry.getSnapshot().length, 0);
+  }
+});
+
+test("no hub mounts the original standalone settings section beside the footer, and disposal cleans everything up", () => {
+  const runtime = createTpsRuntime("zh");
+  const plugin = createTpsContext(runtime);
+  runtime.client.apply(plugin.ctx);
+  const registry = runtime.sandbox[TOOLBOX_REGISTRY_KEY];
+  assert.ok(registry);
+  assert.equal(registry.version, 1);
+  assert.equal(registry.hasHub(), false);
+  assert.deepEqual(Array.from(registry.getSnapshot(), (entry) => entry.id), ["dsh-tps-footer"]);
+  const descriptor = Object.getOwnPropertyDescriptor(runtime.sandbox, TOOLBOX_REGISTRY_KEY);
+  assert.equal(descriptor.enumerable, false);
+  assert.equal(descriptor.writable, false);
+  assert.equal(descriptor.configurable, true);
+  assert.deepEqual(plugin.effects.map((effect) => effect.label), ["dsh-tps-footer: dictionaries", "dsh-tps-footer: toolbox panel"]);
+  assert.deepEqual(plugin.injections.map((injection) => injection.name), ["conversation.input.right", "settings.section"]);
+  assert.ok(plugin.injections.every((injection) => injection.active && injection.disposed === 0));
+  assert.deepEqual(plugin.registered.map((record) => record.options.name), ["conversation.input.right", "settings.section"]);
+
+  const footer = plugin.activeRegistered("conversation.input.right")[0];
+  assert.deepEqual({ ...footer.options }, { name: "conversation.input.right", id: "dsh-tps-footer", order: 10, locale: "dsh-tps-footer" });
+  assert.equal(typeof footer.component, "function");
+  const settings = plugin.activeRegistered("settings.section");
+  assert.equal(settings.length, 1);
+  assert.equal(plugin.activeInjections("settings.section").length, 1);
+  assert.equal(settings[0].options.name, "settings.section");
+  assert.equal(settings[0].options.id, "dsh-tps-footer");
+  assert.equal(settings[0].options.order, 66);
+  assert.equal(settings[0].options.locale, "dsh-tps-footer");
+  assert.equal(settings[0].options.label(), "TPS 底栏");
+  assert.equal(typeof settings[0].component, "function");
+  const [entry] = registry.getSnapshot();
+  assert.equal(entry.order, 66);
+  assert.equal(typeof entry.standaloneDispose, "function");
+
+  const element = settings[0].component({});
+  assert.equal(element.type, runtime.client.__dshTpsInternals.TpsSettings);
+  assert.equal(element.props.form, plugin.form);
+  assert.equal(typeof element.props.boundT, "function");
+  runtime.harness.render(element.type, element.props);
+  let view = runtime.harness.getView();
+  assert.ok(uiText(view).includes("平均 TPS 统计范围"));
+  assert.ok(uiText(view).includes("当前生效：全部 Token"));
+  assert.equal(radio(view, "all").props.checked, true);
+  assert.equal(plugin.form.listenerCount, 1);
+  assert.equal(runtime.styles.length, 1);
+  runtime.harness.unmount();
+  assert.equal(plugin.form.listenerCount, 0);
+  assert.equal(runtime.styles.length, 0);
+
+  plugin.dispose();
+  assert.equal(registry.hasHub(), false);
+  assert.equal(registry.getSnapshot().length, 0);
+  assert.equal(plugin.activeRegistered().length, 0);
+  assert.equal(plugin.activeInjections().length, 0);
+  assert.ok(plugin.injections.every((injection) => injection.disposed === 1));
+  assert.equal(settings[0].disposed, 1);
+  assert.equal(footer.disposed, 1);
+  const unregister = plugin.effects[1].value;
+  unregister();
+  assert.equal(settings[0].disposed, 1);
+  const unregisterHub = registry.registerHub("late-hub");
+  unregisterHub();
+  assert.equal(plugin.registered.length, 2);
+  assert.equal(plugin.injections.length, 2);
+  assert.equal(plugin.activeRegistered().length, 0);
+});
+
+test("a hub already active before the tool registers suppresses the standalone settings section and reuses the registry", () => {
+  const runtime = createTpsRuntime("zh");
+  const warmup = createTpsContext(runtime);
+  runtime.client.apply(warmup.ctx);
+  const registry = runtime.sandbox[TOOLBOX_REGISTRY_KEY];
+  warmup.dispose();
+  assert.equal(registry.getSnapshot().length, 0);
+  assert.equal(warmup.activeRegistered().length, 0);
+  assert.equal(warmup.activeInjections().length, 0);
+
+  const unregisterHub = registry.registerHub("aggregate-before");
+  assert.equal(registry.hasHub(), true);
+  const plugin = createTpsContext(runtime);
+  runtime.client.apply(plugin.ctx);
+  assert.equal(runtime.sandbox[TOOLBOX_REGISTRY_KEY], registry);
+  assert.equal(registry.hasHub(), true);
+  assert.deepEqual(plugin.injections.map((injection) => injection.name), ["conversation.input.right"]);
+  assert.deepEqual(plugin.registered.map((record) => record.options.name), ["conversation.input.right"]);
+  assert.equal(plugin.activeRegistered("conversation.input.right").length, 1);
+  assert.equal(plugin.activeRegistered("settings.section").length, 0);
+  assert.equal(plugin.activeInjections("settings.section").length, 0);
+  assert.deepEqual(Array.from(registry.getSnapshot(), (entry) => entry.id), ["dsh-tps-footer"]);
+  const [entry] = registry.getSnapshot();
+  assert.equal(entry.standaloneDispose, null);
+
+  const element = entry.render();
+  assert.equal(element.type, runtime.client.__dshTpsInternals.TpsSettings);
+  assert.equal(element.props.form, plugin.form);
+  runtime.harness.render(element.type, element.props);
+  assert.ok(uiText(runtime.harness.getView()).includes("平均 TPS 统计范围"));
+  assert.ok(uiText(runtime.harness.getView()).includes("当前生效：全部 Token"));
+  runtime.harness.unmount();
+  assert.equal(runtime.styles.length, 0);
+
+  plugin.dispose();
+  assert.equal(registry.getSnapshot().length, 0);
+  assert.equal(plugin.activeRegistered().length, 0);
+  assert.equal(plugin.activeInjections().length, 0);
+  assert.equal(plugin.injections.length, 1);
+  assert.equal(plugin.registered.length, 1);
+  unregisterHub();
+  assert.equal(registry.hasHub(), false);
+  assert.equal(plugin.activeRegistered("settings.section").length, 0);
+  assert.equal(plugin.injections.length, 1);
+  assert.equal(plugin.registered.length, 1);
+});
+
+test("a hub arriving after the tool removes the old standalone section and embeds the working settings panel", async () => {
+  const runtime = createTpsRuntime("en");
+  const plugin = createTpsContext(runtime, "en");
+  runtime.client.apply(plugin.ctx);
+  const registry = runtime.sandbox[TOOLBOX_REGISTRY_KEY];
+  const [original] = plugin.activeRegistered("settings.section");
+  assert.ok(original);
+  assert.equal(original.disposed, 0);
+  let notifications = 0;
+  const unsubscribe = registry.subscribe(() => { notifications += 1; });
+  const unregisterHub = registry.registerHub("aggregate-after");
+  assert.equal(notifications, 1);
+  assert.equal(registry.hasHub(), true);
+  assert.equal(original.active, false);
+  assert.equal(original.disposed, 1);
+  assert.equal(plugin.activeRegistered("settings.section").length, 0);
+  assert.equal(plugin.activeInjections("settings.section").length, 0);
+  const [originalInjection] = plugin.injections.filter((injection) => injection.name === "settings.section");
+  assert.equal(originalInjection.active, false);
+  assert.equal(originalInjection.disposed, 1);
+  assert.equal(plugin.activeRegistered("conversation.input.right").length, 1);
+  assert.equal(plugin.activeInjections("conversation.input.right").length, 1);
+
+  const [entry] = registry.getSnapshot();
+  assert.equal(entry.id, "dsh-tps-footer");
+  assert.equal(entry.standaloneDispose, null);
+  const element = entry.render();
+  assert.equal(element.type, runtime.client.__dshTpsInternals.TpsSettings);
+  assert.deepEqual(Object.keys(element.props).sort(), ["boundT", "form"]);
+  assert.equal(element.props.form, plugin.form);
+  assert.equal(typeof element.props.boundT, "function");
+  runtime.harness.render(element.type, element.props);
+  let view = runtime.harness.getView();
+  assert.ok(uiText(view).includes("Average TPS range"));
+  assert.ok(uiText(view).includes("In effect: All tokens"));
+  assert.equal(radio(view, "all").props.checked, true);
+  assert.equal(plugin.form.listenerCount, 1);
+  assert.equal(runtime.styles.length, 1);
+  assert.equal(runtime.styles[0].attributes["data-dsh-tps-settings-style"], "");
+
+  radio(view, "recent").props.onChange();
+  view = runtime.harness.getView();
+  assert.equal(radio(view, "recent").props.checked, true);
+  assert.equal(amountInput(view).props.value, "16000");
+  amountInput(view).props.onChange({ target: { value: "250" } });
+  view = runtime.harness.getView();
+  assert.equal(amountInput(view).props.value, "250");
+  assert.equal(saveButton(view).props.disabled, false);
+  assert.ok(uiText(view).includes("Unsaved changes"));
+  await uiNodes(view, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  view = runtime.harness.getView();
+  assert.deepEqual(plugin.form.setCalls, [["averageTokens", 250]]);
+  assert.equal(plugin.form.getSnapshot().value.averageTokens, 250);
+  assert.ok(uiText(view).includes("Saved and in effect: Last 250 tokens"));
+  assert.equal(amountInput(view).props.value, "250");
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.equal(uiNodes(view, (node) => node.props.role === "alert").length, 0);
+  assert.equal(entry.description(), "Average TPS: last 250 completed output tokens");
+  assert.equal(runtime.styles.length, 1);
+
+  runtime.harness.unmount();
+  assert.equal(plugin.form.listenerCount, 0);
+  assert.equal(runtime.styles.length, 0);
+  plugin.dispose();
+  assert.equal(registry.getSnapshot().length, 0);
+  assert.equal(plugin.activeRegistered().length, 0);
+  assert.equal(plugin.activeInjections().length, 0);
+  assert.equal(plugin.registered.length, 2);
+  assert.equal(plugin.injections.length, 2);
+  unregisterHub();
+  unsubscribe();
+  assert.equal(registry.hasHub(), false);
+  assert.equal(plugin.activeRegistered("settings.section").length, 0);
+});
+
+test("removing the last hub restores exactly one fresh standalone settings section, and disposal removes it", () => {
+  const runtime = createTpsRuntime("zh");
+  const plugin = createTpsContext(runtime);
+  runtime.client.apply(plugin.ctx);
+  const registry = runtime.sandbox[TOOLBOX_REGISTRY_KEY];
+  const [original] = plugin.activeRegistered("settings.section");
+  assert.ok(original);
+  let notifications = 0;
+  const unsubscribe = registry.subscribe(() => { notifications += 1; });
+  const unregisterHub = registry.registerHub("aggregate");
+  assert.equal(notifications, 1);
+  assert.equal(registry.hasHub(), true);
+  assert.equal(original.active, false);
+  assert.equal(original.disposed, 1);
+  assert.equal(plugin.activeRegistered("settings.section").length, 0);
+  assert.equal(plugin.injections.filter((injection) => injection.name === "settings.section").length, 1);
+
+  unregisterHub();
+  assert.equal(notifications, 2);
+  assert.equal(registry.hasHub(), false);
+  const restored = plugin.activeRegistered("settings.section");
+  assert.equal(restored.length, 1);
+  assert.notEqual(restored[0], original);
+  assert.equal(restored[0].disposed, 0);
+  assert.equal(plugin.activeInjections("settings.section").length, 1);
+  assert.equal(plugin.injections.filter((injection) => injection.name === "settings.section").length, 2);
+  assert.equal(plugin.activeRegistered("conversation.input.right").length, 1);
+  assert.equal(restored[0].options.name, "settings.section");
+  assert.equal(restored[0].options.id, "dsh-tps-footer");
+  assert.equal(restored[0].options.order, 66);
+  assert.equal(restored[0].options.locale, "dsh-tps-footer");
+  assert.equal(restored[0].options.label(), "TPS 底栏");
+  assert.equal(typeof restored[0].component, "function");
+  assert.equal(typeof registry.getSnapshot()[0].standaloneDispose, "function");
+
+  unregisterHub();
+  assert.equal(notifications, 2);
+  assert.equal(plugin.activeRegistered("settings.section").length, 1);
+  assert.equal(plugin.registered.filter((record) => record.options.name === "settings.section").length, 2);
+  assert.equal(plugin.injections.filter((injection) => injection.name === "settings.section").length, 2);
+
+  const element = restored[0].component({});
+  assert.equal(element.type, runtime.client.__dshTpsInternals.TpsSettings);
+  runtime.harness.render(element.type, element.props);
+  const view = runtime.harness.getView();
+  assert.ok(uiText(view).includes("平均 TPS 统计范围"));
+  assert.ok(uiText(view).includes("当前生效：全部 Token"));
+  assert.equal(radio(view, "all").props.checked, true);
+  assert.equal(plugin.form.listenerCount, 1);
+  assert.equal(runtime.styles.length, 1);
+  runtime.harness.unmount();
+  assert.equal(plugin.form.listenerCount, 0);
+  assert.equal(runtime.styles.length, 0);
+
+  plugin.dispose();
+  assert.equal(restored[0].active, false);
+  assert.equal(restored[0].disposed, 1);
+  assert.equal(plugin.activeRegistered().length, 0);
+  assert.equal(plugin.activeInjections().length, 0);
+  assert.equal(registry.getSnapshot().length, 0);
+  assert.equal(plugin.registered.filter((record) => record.options.name === "settings.section").length, 2);
+  assert.equal(plugin.injections.filter((injection) => injection.name === "settings.section").length, 2);
+  unsubscribe();
+  const lateHub = registry.registerHub("late-hub");
+  lateHub();
+  assert.equal(plugin.activeRegistered("settings.section").length, 0);
+  assert.equal(plugin.injections.filter((injection) => injection.name === "settings.section").length, 2);
 });
