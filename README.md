@@ -19,7 +19,7 @@ The live number is an estimate: DSH does not report token counts per streamed de
 
 ## Average TPS range
 
-Open DSH **Settings** and choose **TPS footer** (`TPS 底栏` in Chinese) in the settings sidebar.
+Open DSH **Settings** and choose **TPS footer** (`TPS 底栏` in Chinese) in the settings sidebar. If **Wioaa Toolbox** is installed and enabled, the same settings panel is embedded under **Settings → Plugin toolbar** (`插件工具栏`) as the **TPS Footer** tab, with no separate sidebar entry; disabling the toolbox restores this plugin's independent entry automatically.
 
 - **All tokens** (default, stored as `0`): uses the built-in cumulative `sessionStats` projection. This is identical to the previous footer and works for resumed sessions with long histories.
 - **Last N tokens**: enter a whole number from `1` to `1,000,000` and click **Save**. The draft starts at `16,000`. The footer updates through DSH's native configuration notifications and the choice persists across chats, windows and restarts.
@@ -54,7 +54,7 @@ The plugin is a DSH bundle with a small Host entry and a prebuilt browser entry.
 
 ## Compatibility
 
-Version `0.2.0` is built for DSH Desktop `0.3.0-rc.5`. After reload, the plugin was observed active with the footer continuing to show live and average readings. Footer styling was live-verified on `0.3.0-rc.4` with both the native UI and `dsh-claude-style`; the new settings surface was exercised through automated form and UI interaction tests. Native plugin forms, projections and `settings.section` remain evolving interfaces, so a future DSH release may require an update.
+Version `0.2.0` is built for DSH Desktop `0.3.0-rc.5`. After reload, the plugin was observed active with the footer continuing to show live and average readings. Footer styling was live-verified on `0.3.0-rc.4` with both the native UI and `dsh-claude-style`; the new settings surface was exercised through automated form and UI interaction tests. Version `0.2.1` adds Wioaa Toolbox embedding and was live-verified on DSH `0.4.0-rc.1`: the footer showed live/average TPS, the toolbox TPS tab rendered, and disabling the toolbox restored the standalone settings entry. Native plugin forms, projections and `settings.section` remain evolving interfaces, so a future DSH release may require an update.
 
 ## Development
 
@@ -98,4 +98,4 @@ Source layout:
 - 如果当前会话累计输出不超过 N，就直接使用原生全部累计平均值。未完成的响应不计入，完成后才更新；若逐响应明细暂未就绪，底栏会暂时显示全部累计平均值，并在悬停说明中明确标注，不会悄悄用过期明细计算。
 - 输入无效时不会写入。选择「全部 Token」随时可恢复原生累计口径。
 
-安装：在市场收录后搜索 **TPS Footer**，或通过支持 GitHub 源的 DSH 插件管理器添加 `https://github.com/wioaa/dsh-tps-footer`。分发包名是 `dsh-tps-footer`，以免与 npm 上已有的同名 `dsh-tps` 侧栏／悬浮卡片插件混淆。`0.2.0` 面向 DSH Desktop `0.3.0-rc.5`：重载后已实测插件生效、底栏继续显示实时与平均读数；底栏外观曾在 `0.3.0-rc.4` 的原生界面与 Claude Code 主题下实测，新设置页通过自动化的原生表单及界面交互测试验证。完整口径、回退行为、隐私与兼容性见[详细说明](docs/DETAIL.md)。
+安装：在市场收录后搜索 **TPS Footer**，或通过支持 GitHub 源的 DSH 插件管理器添加 `https://github.com/wioaa/dsh-tps-footer`。分发包名是 `dsh-tps-footer`，以免与 npm 上已有的同名 `dsh-tps` 侧栏／悬浮卡片插件混淆。`0.2.0` 面向 DSH Desktop `0.3.0-rc.5`：重载后已实测插件生效、底栏继续显示实时与平均读数；底栏外观曾在 `0.3.0-rc.4` 的原生界面与 Claude Code 主题下实测，新设置页通过自动化的原生表单及界面交互测试验证。`0.2.1` 增加 Wioaa Toolbox 嵌入，并已在 DSH `0.4.0-rc.1` 实机复核：底栏实时/平均读数正常显示，工具箱的 TPS 页签正常渲染，停用工具箱后独立「TPS 底栏」入口自动恢复。完整口径、回退行为、隐私与兼容性见[详细说明](docs/DETAIL.md)。
